@@ -71,6 +71,12 @@ public:
 	bool controlFeature( Feature::Uid featureUid, Operation operation, const QVariantMap& arguments,
 						 const ComputerControlInterfaceList& computerControlInterfaces ) override;
 
+	bool startFeature( VeyonMasterInterface& master, const Feature& feature,
+					   const ComputerControlInterfaceList& computerControlInterfaces ) override;
+
+	bool stopFeature( VeyonMasterInterface& master, const Feature& feature,
+					  const ComputerControlInterfaceList& computerControlInterfaces ) override;
+
 	bool handleFeatureMessage( VeyonServerInterface& server,
 							   const MessageContext& messageContext,
 							   const FeatureMessage& message ) override;
@@ -88,7 +94,11 @@ private:
 		UnblockInternet
 	};
 
+	void updateToolbarButton( bool blocked );
+
 	InternetAccessControlConfiguration m_configuration;
 	const Feature m_internetAccessControlFeature;
 	const FeatureList m_features;
+	VeyonMasterInterface* m_master{nullptr};
+	bool m_isBlocking{false};
 };

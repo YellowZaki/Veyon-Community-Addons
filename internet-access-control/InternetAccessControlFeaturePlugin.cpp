@@ -5,6 +5,8 @@
  */
 
 #include <QCoreApplication>
+#include <QMainWindow>
+#include <QToolButton>
 
 #include "InternetAccessControlFeaturePlugin.h"
 #include "InternetAccessControlConfigurationPage.h"
@@ -12,6 +14,7 @@
 #include "ComputerControlInterface.h"
 #include "FeatureWorkerManager.h"
 #include "Logger.h"
+#include "VeyonMasterInterface.h"
 #include "VeyonServerInterface.h"
 #include "VeyonWorkerInterface.h"
 
@@ -20,7 +23,7 @@ InternetAccessControlFeaturePlugin::InternetAccessControlFeaturePlugin( QObject*
 	m_configuration( &VeyonCore::config() ),
 	m_internetAccessControlFeature(
 		QStringLiteral( "InternetAccessControl" ),
-		Feature::Flag::Mode | Feature::Flag::AllComponents,
+		Feature::Flag::Action | Feature::Flag::AllComponents,
 		Feature::Uid( "b7218ac0-4592-4e4b-a256-d71fa9e31002" ),
 		Feature::Uid(),
 		tr( "Block Internet" ),
@@ -78,9 +81,18 @@ bool InternetAccessControlFeaturePlugin::controlFeature( Feature::Uid featureUid
 			if ( controlInterface )
 			{
 				controlInterface->sendFeatureMessage( message );
+
+				auto features = controlInterface->activeFeatures();
+				if ( !features.contains( m_internetAccessControlFeature.uid() ) )
+				{
+					features.append( m_internetAccessControlFeature.uid() );
+					controlInterface->setActiveFeatures( features );
+				}
 			}
 		}
 
+		m_isBlocking = true;
+		updateToolbarButton( true );
 		return true;
 	}
 
@@ -94,13 +106,119 @@ bool InternetAccessControlFeaturePlugin::controlFeature( Feature::Uid featureUid
 			if ( controlInterface )
 			{
 				controlInterface->sendFeatureMessage( message );
+
+				auto features = controlInterface->activeFeatures();
+				if ( features.removeAll( m_internetAccessControlFeature.uid() ) > 0 )
+				{
+					controlInterface->setActiveFeatures( features );
+				}
 			}
 		}
 
+		bool anyStillBlocked = false;
+		if ( m_master )
+		{
+			for ( const auto& iface : m_master->allComputerControlInterfaces() )
+			{
+				if ( iface && iface->activeFeatures().contains( m_internetAccessControlFeature.uid() ) )
+				{
+					anyStillBlocked = true;
+					break;
+				}
+			}
+		}
+		m_isBlocking = anyStillBlocked;
+		updateToolbarButton( anyStillBlocked );
 		return true;
 	}
 
 	return false;
+}
+
+bool InternetAccessControlFeaturePlugin::startFeature( VeyonMasterInterface& master, const Feature& feature,
+													  const ComputerControlInterfaceList& computerControlInterfaces )
+{
+	if ( feature.uid() != m_internetAccessControlFeature.uid() )
+	{
+		return false;
+	}
+
+	m_master = &master;
+
+	ComputerControlInterfaceList targets = computerControlInterfaces;
+	if ( targets.isEmpty() )
+	{
+		targets = master.filteredComputerControlInterfaces();
+	}
+	if ( targets.isEmpty() )
+	{
+		targets = master.allComputerControlInterfaces();
+	}
+
+	auto* button = master.mainWindow()
+		? master.mainWindow()->findChild<QToolButton*>( QStringLiteral( "InternetAccessControl" ) )
+		: nullptr;
+	if ( m_isBlocking && button && button->isCheckable() && !button->isChecked() )
+	{
+		return controlFeature( feature.uid(), Operation::Stop, {}, targets );
+	}
+
+	bool allTargetsBlocked = !targets.isEmpty();
+	for ( const auto& target : targets )
+	{
+		if ( target && !target->activeFeatures().contains( m_internetAccessControlFeature.uid() ) )
+		{
+			allTargetsBlocked = false;
+			break;
+		}
+	}
+
+	if ( allTargetsBlocked )
+	{
+		return controlFeature( feature.uid(), Operation::Stop, {}, targets );
+	}
+
+	return controlFeature( feature.uid(), Operation::Start, {}, targets );
+}
+
+bool InternetAccessControlFeaturePlugin::stopFeature( VeyonMasterInterface& master, const Feature& feature,
+													 const ComputerControlInterfaceList& computerControlInterfaces )
+{
+	if ( feature.uid() != m_internetAccessControlFeature.uid() )
+	{
+		return false;
+	}
+
+	// Because InternetAccessControl is an independent Action (not an exclusive Mode),
+	// ignore VeyonMaster::stopAllFeatures() calls triggered when switching Modes
+	// (e.g. Monitoring, Demo, Screen Lock) while the main window is still open.
+	if ( !QCoreApplication::closingDown() && master.mainWindow() && master.mainWindow()->isVisible() )
+	{
+		return true;
+	}
+
+	if ( m_configuration.autoUnblockOnExit() )
+	{
+		return controlFeature( feature.uid(), Operation::Stop, {}, computerControlInterfaces );
+	}
+
+	return true;
+}
+
+void InternetAccessControlFeaturePlugin::updateToolbarButton( bool blocked )
+{
+	if ( !m_master || !m_master->mainWindow() )
+	{
+		return;
+	}
+
+	auto button = m_master->mainWindow()->findChild<QToolButton*>( QStringLiteral( "InternetAccessControl" ) );
+	if ( button )
+	{
+		button->setCheckable( true );
+		button->setChecked( blocked );
+		button->setText( blocked ? tr( "Unblock Internet" ) : tr( "Block Internet" ) );
+	}
 }
 
 bool InternetAccessControlFeaturePlugin::handleFeatureMessage( VeyonServerInterface& server,

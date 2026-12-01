@@ -17,6 +17,7 @@
 #include "VeyonWorkerInterface.h"
 
 #include <QAbstractItemView>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QMessageBox>
@@ -108,7 +109,7 @@ ScreenRecorderFeaturePlugin::ScreenRecorderFeaturePlugin( QObject* parent ) :
 	m_configuration( &VeyonCore::config() ),
 	m_screenRecorderFeature(
 		QStringLiteral( "ScreenRecorder" ),
-		Feature::Flag::Mode | Feature::Flag::AllComponents,
+		Feature::Flag::Action | Feature::Flag::AllComponents,
 		Feature::Uid( "73fa9068-a631-4389-9ec6-dca65becd3b2" ),
 		Feature::Uid(),
 		tr( "Record" ),
@@ -153,17 +154,55 @@ bool ScreenRecorderFeaturePlugin::startFeature( VeyonMasterInterface& master, co
 		return false;
 	}
 
+	if ( m_isRecording )
+	{
+		auto* button = master.mainWindow()
+			? master.mainWindow()->findChild<QToolButton*>( QStringLiteral( "ScreenRecorder" ) )
+			: nullptr;
+		if ( button && button->isCheckable() && !button->isChecked() )
+		{
+			return stopRecording();
+		}
+
+		bool allTargetsActive = true;
+		bool anyTargetValid = false;
+		for ( const auto& iface : targets )
+		{
+			if ( iface )
+			{
+				anyTargetValid = true;
+				if ( !m_activeSessions.contains( iface.data() ) )
+				{
+					allTargetsActive = false;
+					break;
+				}
+			}
+		}
+
+		if ( anyTargetValid && allTargetsActive )
+		{
+			return stopRecording( targets );
+		}
+	}
+
 	return startRecording( &master, targets );
 }
 
 bool ScreenRecorderFeaturePlugin::stopFeature( VeyonMasterInterface& master, const Feature& feature,
 											  const ComputerControlInterfaceList& computerControlInterfaces )
 {
-	Q_UNUSED( master )
-
 	if ( feature.uid() != m_screenRecorderFeature.uid() )
 	{
 		return false;
+	}
+
+	// Because ScreenRecorder is an independent Action (not an exclusive Mode),
+	// ignore VeyonMaster::stopAllFeatures() calls triggered when switching Modes
+	// (e.g. Monitoring, Demo, Screen Lock) while the main window is still open.
+	// Only stop on application shutdown / window close.
+	if ( !QCoreApplication::closingDown() && master.mainWindow() && master.mainWindow()->isVisible() )
+	{
+		return true;
 	}
 
 	return stopRecording( computerControlInterfaces );
@@ -447,22 +486,6 @@ bool ScreenRecorderFeaturePlugin::stopRecording( const ComputerControlInterfaceL
 		}
 		m_recordingElapsedTimer.invalidate();
 		resetToolbarButton();
-
-		// If master is still in ScreenRecorder mode after stopping (e.g. from context menu),
-		// asynchronously switch to monitoring mode so we don't interfere with VeyonMaster::runFeature
-		if ( m_master && m_master->mainWindow() )
-		{
-			QTimer::singleShot( 50, this, [this]() {
-				if ( m_activeSessions.isEmpty() && m_master && m_master->mainWindow() )
-				{
-					auto monitoringBtn = m_master->mainWindow()->findChild<QToolButton*>( QStringLiteral( "MonitoringMode" ) );
-					if ( monitoringBtn && !monitoringBtn->isChecked() )
-					{
-						monitoringBtn->click();
-					}
-				}
-			} );
-		}
 	}
 	else
 	{
@@ -505,6 +528,8 @@ void ScreenRecorderFeaturePlugin::updateToolbarButton()
 					  .arg( seconds, 2, 10, QLatin1Char( '0' ) );
 	}
 
+	button->setCheckable( true );
+	button->setChecked( true );
 	button->setIcon( QIcon( QStringLiteral( ":/screenrecorder/resources/media-record-active.png" ) ) );
 	button->setText( QStringLiteral( "%1\n%2" ).arg( tr( "Stop recording" ), timeStr ) );
 
@@ -545,6 +570,8 @@ void ScreenRecorderFeaturePlugin::resetToolbarButton()
 	auto button = m_master->mainWindow()->findChild<QToolButton*>( QStringLiteral( "ScreenRecorder" ) );
 	if ( button )
 	{
+		button->setCheckable( true );
+		button->setChecked( false );
 		button->setIcon( QIcon( QStringLiteral( ":/screenrecorder/resources/media-record.png" ) ) );
 		button->setText( tr( "Record" ) );
 	}
